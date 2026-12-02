@@ -18,12 +18,14 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"errors"
 	"io"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -207,4 +209,162 @@ func unsupportedSdist(ctx context.Context, t *testing.T, data []byte, name, msg 
 	} else if ok := errors.As(err, &uerr); !ok {
 		t.Errorf("%s: want: pypiUnsupportedError, got: %T", msg, err)
 	}
+}
+
+func TestSdistMetadataSizeLimits(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("oversized compressed tar.gz PKG-INFO", func(t *testing.T) {
+		var buf bytes.Buffer
+		gzw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tfw := tar.NewWriter(gzw)
+		prefix := "Name: pkg\nVersion: 1.0\n\n"
+		const padSize = 16 << 20 // 16 MiB
+		if err := tfw.WriteHeader(&tar.Header{
+			Name:    "pkg-1.0/PKG-INFO",
+			Size:    int64(len(prefix)) + padSize,
+			ModTime: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tfw, prefix); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeRepeated(tfw, 'A', padSize); err != nil {
+			t.Fatal(err)
+		}
+		if err := tfw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gzw.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = SdistMetadata(ctx, "pkg-1.0.tar.gz", bytes.NewReader(buf.Bytes()))
+		if !errors.Is(err, errSizeLimitExceeded) {
+			t.Errorf("SdistMetadata(oversized tar.gz) err = %v, want %v", err, errSizeLimitExceeded)
+		}
+	})
+
+	t.Run("oversized compressed zip PKG-INFO", func(t *testing.T) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		zw.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
+			return flate.NewWriter(out, flate.BestSpeed)
+		})
+		w, err := zw.Create("pkg-1.0/PKG-INFO")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, "Name: pkg\nVersion: 1.0\n\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeRepeated(w, 'A', 16<<20); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = SdistMetadata(ctx, "pkg-1.0.zip", bytes.NewReader(buf.Bytes()))
+		if !errors.Is(err, errSizeLimitExceeded) {
+			t.Errorf("SdistMetadata(oversized zip) err = %v, want %v", err, errSizeLimitExceeded)
+		}
+	})
+
+	t.Run("PKG-INFO boundary", func(t *testing.T) {
+		orig := maxMetadataSize
+		t.Cleanup(func() { maxMetadataSize = orig })
+		maxMetadataSize = 1024
+
+		prefix := "Name: pkg\nVersion: 1.0\n\n"
+		atLimit := prefix + strings.Repeat("a", int(maxMetadataSize)-len(prefix))
+		overLimit := atLimit + "a"
+
+		for _, tc := range []struct {
+			name  string
+			build func(*testing.T, map[string]string) []byte
+		}{
+			{"pkg-1.0.tar.gz", targzfile},
+			{"pkg-1.0.zip", zipfile},
+		} {
+			okArchive := tc.build(t, map[string]string{"pkg-1.0/PKG-INFO": atLimit})
+			got, err := SdistMetadata(ctx, tc.name, bytes.NewReader(okArchive))
+			if err != nil {
+				t.Fatalf("SdistMetadata(%s, atLimit) unexpected error: %v", tc.name, err)
+			}
+			if got.Name != "pkg" || got.Version != "1.0" {
+				t.Errorf("SdistMetadata(%s, atLimit) = (%q, %q), want (pkg, 1.0)", tc.name, got.Name, got.Version)
+			}
+
+			badArchive := tc.build(t, map[string]string{"pkg-1.0/PKG-INFO": overLimit})
+			if _, err := SdistMetadata(ctx, tc.name, bytes.NewReader(badArchive)); !errors.Is(err, errSizeLimitExceeded) {
+				t.Errorf("SdistMetadata(%s, overLimit) err = %v, want %v", tc.name, err, errSizeLimitExceeded)
+			}
+		}
+	})
+
+	t.Run("zip sdist archive size limit", func(t *testing.T) {
+		orig := maxZipSdistSize
+		t.Cleanup(func() { maxZipSdistSize = orig })
+
+		smallZip := zipfile(t, map[string]string{"pkg-1.0/PKG-INFO": numpyPkgInfoRaw})
+		maxZipSdistSize = int64(len(smallZip))
+		if _, err := SdistMetadata(ctx, "pkg-1.0.zip", bytes.NewReader(smallZip)); err != nil {
+			t.Fatalf("SdistMetadata(zip at limit) unexpected error: %v", err)
+		}
+
+		maxZipSdistSize = int64(len(smallZip)) - 1
+		if _, err := SdistMetadata(ctx, "pkg-1.0.zip", bytes.NewReader(smallZip)); !errors.Is(err, errSizeLimitExceeded) {
+			t.Errorf("SdistMetadata(zip over limit) err = %v, want %v", err, errSizeLimitExceeded)
+		}
+	})
+
+	t.Run("setup file size limit", func(t *testing.T) {
+		orig := maxSetupFileSize
+		t.Cleanup(func() { maxSetupFileSize = orig })
+		maxSetupFileSize = 1024
+
+		atLimit := strings.Repeat("#", int(maxSetupFileSize))
+		overLimit := atLimit + "#"
+		earlyMatch := "install_requires = ['foo']\n" + strings.Repeat("#", int(maxSetupFileSize)+100)
+
+		for _, setupName := range []string{"setup.py", "setup.cfg"} {
+			for _, tc := range []struct {
+				name  string
+				build func(*testing.T, map[string]string) []byte
+			}{
+				{"pkg-1.0.tar.gz", targzfile},
+				{"pkg-1.0.zip", zipfile},
+			} {
+				okArchive := tc.build(t, map[string]string{
+					"pkg-1.0/PKG-INFO":     numpyPkgInfoRaw,
+					"pkg-1.0/" + setupName: atLimit,
+				})
+				if _, err := SdistMetadata(ctx, tc.name, bytes.NewReader(okArchive)); err != nil {
+					t.Fatalf("SdistMetadata(%s, %s atLimit) unexpected error: %v", tc.name, setupName, err)
+				}
+
+				badArchive := tc.build(t, map[string]string{
+					"pkg-1.0/PKG-INFO":     numpyPkgInfoRaw,
+					"pkg-1.0/" + setupName: overLimit,
+				})
+				if _, err := SdistMetadata(ctx, tc.name, bytes.NewReader(badArchive)); !errors.Is(err, errSizeLimitExceeded) {
+					t.Errorf("SdistMetadata(%s, %s overLimit) err = %v, want %v", tc.name, setupName, err, errSizeLimitExceeded)
+				}
+
+				matchArchive := tc.build(t, map[string]string{
+					"pkg-1.0/PKG-INFO":     numpyPkgInfoRaw,
+					"pkg-1.0/" + setupName: earlyMatch,
+				})
+				var uerr UnsupportedError
+				if _, err := SdistMetadata(ctx, tc.name, bytes.NewReader(matchArchive)); !errors.As(err, &uerr) {
+					t.Errorf("SdistMetadata(%s, %s earlyMatch) err = %v, want UnsupportedError", tc.name, setupName, err)
+				}
+			}
+		}
+	})
 }

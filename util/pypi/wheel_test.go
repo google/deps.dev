@@ -15,7 +15,14 @@
 package pypi
 
 import (
+	"archive/zip"
+	"bytes"
+	"compress/flate"
+	"context"
+	"errors"
+	"io"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -158,4 +165,117 @@ func TestParseWheelName(t *testing.T) {
 			t.Errorf("parse wheel name %q:\nwant: %#v\n got: %#v", c.in, c.out, got)
 		}
 	}
+}
+
+func TestWheelMetadata(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("valid", func(t *testing.T) {
+		whl := zipfile(t, map[string]string{
+			"numba-0.44.0.dist-info/METADATA": numbaMetadataRaw,
+			"numba/__init__.py":               "",
+		})
+		got, err := WheelMetadata(ctx, bytes.NewReader(whl), int64(len(whl)))
+		if err != nil {
+			t.Fatalf("WheelMetadata() unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(got, &numbaMetadataParsed) {
+			t.Errorf("WheelMetadata():\n got: %#v\nwant: %#v", got, &numbaMetadataParsed)
+		}
+	})
+
+	t.Run("no METADATA", func(t *testing.T) {
+		whl := zipfile(t, map[string]string{
+			"pkg/__init__.py": "",
+		})
+		var uerr UnsupportedError
+		if _, err := WheelMetadata(ctx, bytes.NewReader(whl), int64(len(whl))); !errors.As(err, &uerr) {
+			t.Errorf("WheelMetadata() err = %v, want UnsupportedError", err)
+		}
+	})
+
+	t.Run("multiple METADATA", func(t *testing.T) {
+		whl := zipfile(t, map[string]string{
+			"a-1.0.dist-info/METADATA": numbaMetadataRaw,
+			"b-1.0.dist-info/METADATA": numbaMetadataRaw,
+		})
+		var uerr UnsupportedError
+		if _, err := WheelMetadata(ctx, bytes.NewReader(whl), int64(len(whl))); !errors.As(err, &uerr) {
+			t.Errorf("WheelMetadata() err = %v, want UnsupportedError", err)
+		}
+	})
+}
+
+func TestWheelMetadataSizeLimit(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("oversized compressed METADATA", func(t *testing.T) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		zw.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
+			return flate.NewWriter(out, flate.BestSpeed)
+		})
+		w, err := zw.Create("pkg-1.0.dist-info/METADATA")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, "Name: pkg\nVersion: 1.0\n\n"); err != nil {
+			t.Fatal(err)
+		}
+		// 16 MiB of repeated bytes compresses to ~100 KiB, exceeding the 10 MiB limit.
+		if err := writeRepeated(w, 'A', 16<<20); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		data := buf.Bytes()
+		_, err = WheelMetadata(ctx, bytes.NewReader(data), int64(len(data)))
+		if !errors.Is(err, errSizeLimitExceeded) {
+			t.Errorf("WheelMetadata(oversized) err = %v, want %v", err, errSizeLimitExceeded)
+		}
+	})
+
+	t.Run("boundary", func(t *testing.T) {
+		orig := maxMetadataSize
+		t.Cleanup(func() { maxMetadataSize = orig })
+		maxMetadataSize = 1024
+
+		prefix := "Name: pkg\nVersion: 1.0\n\n"
+		atLimit := prefix + strings.Repeat("a", int(maxMetadataSize)-len(prefix))
+		whl := zipfile(t, map[string]string{
+			"pkg-1.0.dist-info/METADATA": atLimit,
+		})
+		got, err := WheelMetadata(ctx, bytes.NewReader(whl), int64(len(whl)))
+		if err != nil {
+			t.Fatalf("WheelMetadata(atLimit) unexpected error: %v", err)
+		}
+		if got.Name != "pkg" || got.Version != "1.0" {
+			t.Errorf("WheelMetadata(atLimit) = (%q, %q), want (pkg, 1.0)", got.Name, got.Version)
+		}
+
+		overLimit := atLimit + "a"
+		whlOver := zipfile(t, map[string]string{
+			"pkg-1.0.dist-info/METADATA": overLimit,
+		})
+		if _, err := WheelMetadata(ctx, bytes.NewReader(whlOver), int64(len(whlOver))); !errors.Is(err, errSizeLimitExceeded) {
+			t.Errorf("WheelMetadata(overLimit) err = %v, want %v", err, errSizeLimitExceeded)
+		}
+	})
+}
+
+func writeRepeated(w io.Writer, b byte, n int64) error {
+	chunk := bytes.Repeat([]byte{b}, 32<<10)
+	for n > 0 {
+		if int64(len(chunk)) > n {
+			chunk = chunk[:n]
+		}
+		written, err := w.Write(chunk)
+		if err != nil {
+			return err
+		}
+		n -= int64(written)
+	}
+	return nil
 }
