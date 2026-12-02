@@ -76,6 +76,13 @@ var rubyGemsCanonTests = []canonTest{
 
 	// Was bug caused by misparsing.
 	{"0.0.1a1.dev01573066581", "0.0.1-a.1.dev.01573066581", ""},
+
+	// Only trailing zeros are removed from prerelease elements.
+	{"1.2.3.alpha.5.0.3", "1.2.3-alpha.5.0.3", ""},
+	{"1.2.3.alpha.0.0.1", "1.2.3-alpha.0.0.1", ""},
+	{"1.2.3.alpha.0.beta", "1.2.3-alpha.0.beta", ""},
+	{"1.2.3.alpha.5.0.3.0.0", "1.2.3-alpha.5.0.3", ""},
+	{"1.2.3.alpha.0.0", "1.2.3-alpha", ""},
 }
 
 func TestRubyGemsCanon(t *testing.T) {
@@ -176,6 +183,13 @@ var rubyGemsCompareTests = []compareTest{
 	// Numeric is compared numerically.
 	{"1.0.0-alpha.5", "1.0.0-alpha.10", -1},
 
+	// Interior zeros must not discard the following prerelease elements.
+	{"1.2.3.alpha.5.0.3", "1.2.3.alpha.5.0.5", -1},
+	{"1.2.3.alpha.0.0.1", "1.2.3.alpha.0.0.10", -1},
+	{"1.2.3.alpha.0.beta", "1.2.3.alpha.0.gamma", -1},
+	{"1.2.3.alpha.5.0.3.0.0", "1.2.3.alpha.5.0.3", 0},
+	{"1.2.3.alpha.0.0", "1.2.3.alpha", 0},
+
 	// A minus becomes an element ".pre."; very subtle consequences.
 	{"1.0.0-alpha.5", "1.0.0.alpha.10", 1},
 
@@ -274,6 +288,20 @@ var rubyGemsMatchTests = []matchTest{
 
 func TestRubyGemsMatch(t *testing.T) {
 	testMatch(t, false, rubyGemsMatchTests, rubyGemsTestVersions)
+}
+
+func TestRubyGemsMatchInteriorZeros(t *testing.T) {
+	versions := strings.Fields(`
+1.2.3.alpha.5
+1.2.3.alpha.5.0.3
+1.2.3.alpha.5.0.3.0.0
+1.2.3.alpha.5.0.4
+1.2.3.alpha.5.0.5`)
+	tests := []matchTest{
+		{R, "=1.2.3.alpha.5.0.3", m("1.2.3.alpha.5.0.3 1.2.3.alpha.5.0.3.0.0")},
+		{R, "=1.2.3.alpha.5.0.5", m("1.2.3.alpha.5.0.5")},
+	}
+	testMatch(t, false, tests, versions)
 }
 
 var rubyGemsTestVersions = strings.Fields(`
