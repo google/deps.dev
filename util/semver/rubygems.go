@@ -168,6 +168,8 @@ func (g *gemExtension) init(input string) error {
 	for i := len(elements) - 1; i >= 0; i-- {
 		if elements[i].str == "0" {
 			elements = elements[:i]
+		} else {
+			break
 		}
 	}
 	// Integers for numbers.
