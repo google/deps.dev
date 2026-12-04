@@ -122,6 +122,23 @@ func canon(s []span) ([]span, error) {
 		// Merge as many as possible into this element.
 		for j := i + 1; j < len(s); j++ {
 			next := s[j]
+			if this.min.sys == PyPI {
+				pre := this.allowsPyPIPrereleases()
+				if pre != next.allowsPyPIPrereleases() {
+					break
+				}
+				// Combining bounds can change prerelease admission even when
+				// the original spans agree. Preserve both spans in that case.
+				merged := this
+				if next.max.greaterThan(this.max) {
+					merged.rank = vector
+					merged.max = next.max
+					merged.maxOpen = next.maxOpen
+				}
+				if merged.allowsPyPIPrereleases() != pre {
+					break
+				}
+			}
 			if !this.max.equal(next.min) { // If equal, we can merge unless both are open (handled below)
 				if len(this.max.pre) == 0 {
 					maxPlusOne := this.max.copy()
@@ -218,6 +235,11 @@ func (s *Set) Intersect(t Set) error {
 				min = telem.min
 				minOpen = telem.minOpen
 			}
+			// Preserve an explicit PyPI prerelease request when it has the
+			// same value as the implicit lower bound.
+			if min.isPyPIMin() && telem.min.equal(min) && !telem.min.isPyPIMin() {
+				min = telem.min
+			}
 			if telem.max.lessThan(selem.max) || (telem.max.equal(selem.max) && telem.maxOpen) {
 				max = telem.max
 				maxOpen = telem.maxOpen
@@ -266,16 +288,7 @@ func (s Set) matchVersion(v *Version, includePrerelease bool) bool {
 			// Prerelease and dev versions only match if the span is a prerelease or
 			// dev (it doesn't seem to matter which is which).
 			if !pre && (v.IsPrerelease() || v.isPyPIDev()) {
-				anyPre := span.min.IsPrerelease() || span.max.IsPrerelease()
-				anyDev := span.min.isPyPIDev() || span.max.isPyPIDev()
-				if !(anyPre || anyDev) {
-					continue
-				}
-				// Empirically we've also observed that
-				// prerelease/dev matching is not enabled when
-				// the lower bound is open, regardless of
-				// whether the span is prerelease or dev.
-				if span.minOpen {
+				if !span.allowsPyPIPrereleases() {
 					continue
 				}
 				pre = true
