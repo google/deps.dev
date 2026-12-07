@@ -59,6 +59,16 @@ func SdistVersion(canonName, filename string) (string, string, error) {
 // there must be at least one match for this pattern.
 var installRequiresPattern = regexp.MustCompile(`install_requires[ \t]*=`)
 
+var (
+	// maxZipSdistSize is the maximum size of a .zip sdist archive buffered
+	// into memory by SdistMetadata.
+	maxZipSdistSize int64 = 100 << 20 // 100 MiB
+
+	// maxSetupFileSize is the maximum uncompressed size of a setup.py or
+	// setup.cfg file scanned for install_requires.
+	maxSetupFileSize int64 = 10 << 20 // 10 MiB
+)
+
 // SdistMetadata attempts to read metadata out of the supplied reader assuming
 // it contains an sdist. The reader should be either a tar or a zip file,
 // the extension of the supplied filename will be used to distinguish.
@@ -76,11 +86,19 @@ func SdistMetadata(ctx context.Context, fileName string, r io.Reader) (*Metadata
 			return nil
 		}
 		if name == "setup.py" && !setupPy {
-			setupPy = installRequiresPattern.MatchReader(bufio.NewReader(r))
+			var err error
+			setupPy, err = hasInstallRequires(r, maxSetupFileSize)
+			if err != nil {
+				return fmt.Errorf("reading sdist setup.py: %w", err)
+			}
 			return nil
 		}
 		if name == "setup.cfg" && !setupCFG {
-			setupCFG = installRequiresPattern.MatchReader(bufio.NewReader(r))
+			var err error
+			setupCFG, err = hasInstallRequires(r, maxSetupFileSize)
+			if err != nil {
+				return fmt.Errorf("reading sdist setup.cfg: %w", err)
+			}
 			return nil
 		}
 		if name != "PKG-INFO" {
@@ -94,9 +112,9 @@ func SdistMetadata(ctx context.Context, fileName string, r io.Reader) (*Metadata
 				packageType: "sdist",
 			}
 		}
-		contents, err := io.ReadAll(r)
+		contents, err := readAtMost(r, maxMetadataSize)
 		if err != nil {
-			return err
+			return fmt.Errorf("reading sdist PKG-INFO: %w", err)
 		}
 		md, err := ParseMetadata(ctx, string(contents))
 		if err != nil {
@@ -132,9 +150,9 @@ func SdistMetadata(ctx context.Context, fileName string, r io.Reader) (*Metadata
 		}
 	case strings.HasSuffix(fileName, ".zip"):
 		// TODO: try and avoid this.
-		contents, err := io.ReadAll(r)
+		contents, err := readAtMost(r, maxZipSdistSize)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("reading zip sdist: %w", err)
 		}
 		if err := walkZipFiles(bytes.NewReader(contents), int64(len(contents)), walkFn); err != nil {
 			return nil, err
@@ -194,4 +212,18 @@ func walkTarFiles(r io.Reader, f func(string, io.Reader) error) error {
 		}
 	}
 	return nil
+}
+
+// hasInstallRequires reports whether installRequiresPattern matches within
+// the first limit bytes of r. If no match is found and r exceeds limit bytes,
+// it returns an error.
+func hasInstallRequires(r io.Reader, limit int64) (bool, error) {
+	lr := &io.LimitedReader{R: r, N: limit + 1}
+	if installRequiresPattern.MatchReader(bufio.NewReader(lr)) {
+		return true, nil
+	}
+	if lr.N == 0 {
+		return false, fmt.Errorf("%w (max %d bytes)", errSizeLimitExceeded, limit)
+	}
+	return false, nil
 }

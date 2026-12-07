@@ -17,11 +17,20 @@ package pypi
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"unicode"
+)
+
+var (
+	// maxMetadataSize is the maximum uncompressed size of a METADATA or
+	// PKG-INFO file read from a wheel or sdist archive.
+	maxMetadataSize int64 = 10 << 20 // 10 MiB
+
+	errSizeLimitExceeded = errors.New("size limit exceeded")
 )
 
 // WheelInfo holds all of the information kept in the name of a wheel file.
@@ -116,9 +125,9 @@ func WheelMetadata(ctx context.Context, r io.ReaderAt, size int64) (*Metadata, e
 				packageType: "wheel",
 			}
 		}
-		b, err := io.ReadAll(r)
+		b, err := readAtMost(r, maxMetadataSize)
 		if err != nil {
-			return err
+			return fmt.Errorf("reading wheel METADATA: %w", err)
 		}
 		md, err := ParseMetadata(ctx, string(b))
 		if err != nil {
@@ -176,12 +185,27 @@ func walkZipFiles(r io.ReaderAt, size int64, callback func(string, io.Reader) er
 		if err != nil {
 			return err
 		}
-		if err := callback(f.Name, rc); err != nil {
+		err = callback(f.Name, rc)
+		closeErr := rc.Close()
+		if err != nil {
 			return err
 		}
-		if err := rc.Close(); err != nil {
-			return err
+		if closeErr != nil {
+			return closeErr
 		}
 	}
 	return nil
+}
+
+// readAtMost reads from r until EOF, returning an error if the content
+// exceeds limit bytes.
+func readAtMost(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%w (max %d bytes)", errSizeLimitExceeded, limit)
+	}
+	return b, nil
 }
