@@ -34,6 +34,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	Insights_GetPackage_FullMethodName                = "/deps_dev.v3alpha.Insights/GetPackage"
+	Insights_GetPackageDownloadStats_FullMethodName   = "/deps_dev.v3alpha.Insights/GetPackageDownloadStats"
 	Insights_GetVersion_FullMethodName                = "/deps_dev.v3alpha.Insights/GetVersion"
 	Insights_GetVersionBatch_FullMethodName           = "/deps_dev.v3alpha.Insights/GetVersionBatch"
 	Insights_GetFindings_FullMethodName               = "/deps_dev.v3alpha.Insights/GetFindings"
@@ -65,6 +66,10 @@ type InsightsClient interface {
 	// GetPackage returns information about a package, including a list of its
 	// available versions, with the default version marked if known.
 	GetPackage(ctx context.Context, in *GetPackageRequest, opts ...grpc.CallOption) (*Package, error)
+	// GetPackageDownloadStats returns download statistics for a package, as
+	// reported by its upstream registry. Which statistics are available depends
+	// on the package management system.
+	GetPackageDownloadStats(ctx context.Context, in *GetPackageDownloadStatsRequest, opts ...grpc.CallOption) (*PackageDownloadStats, error)
 	// GetVersion returns information about a specific package version, including
 	// its licenses and any security advisories known to affect it.
 	GetVersion(ctx context.Context, in *GetVersionRequest, opts ...grpc.CallOption) (*Version, error)
@@ -83,6 +88,9 @@ type InsightsClient interface {
 	//
 	// Requirements are the dependency constraints specified by the version.
 	GetRequirements(ctx context.Context, in *GetRequirementsRequest, opts ...grpc.CallOption) (*Requirements, error)
+	// Deprecated: This method should not be used and will stop working on
+	// May 20, 2027.
+	//
 	// GetDependencies returns a resolved dependency graph for the given package
 	// version. Dependencies are currently available for npm, Cargo, Maven
 	// and PyPI.
@@ -95,6 +103,9 @@ type InsightsClient interface {
 	// dependencies present. The precise meaning of this varies from system to
 	// system.
 	GetDependencies(ctx context.Context, in *GetDependenciesRequest, opts ...grpc.CallOption) (*Dependencies, error)
+	// Deprecated: This method should not be used and will stop working on
+	// May 20, 2027.
+	//
 	// GetDependents returns information about the number of distinct packages
 	// known to depend on the given package version. Dependent counts are
 	// currently available for npm, Cargo, Maven and PyPI.
@@ -140,14 +151,12 @@ type InsightsClient interface {
 	// appropriate.
 	//
 	// For a package lookup, the purl should be in the form
-	//
-	//	`pkg:type/namespace/name`   for a namespaced package name, or
-	//	`pkg:type/name`             for a non-namespaced package name.
+	//   `pkg:type/namespace/name`   for a namespaced package name, or
+	//   `pkg:type/name`             for a non-namespaced package name.
 	//
 	// For a package version lookup, the purl should be in the form
-	//
-	//	`pkg:type/namespace/name@version`, or
-	//	`pkg:type/name@version`.
+	//   `pkg:type/namespace/name@version`, or
+	//   `pkg:type/name@version`.
 	//
 	// Extra fields in the purl must be empty, otherwise the request will fail.
 	// In particular, there must be no subpath or qualifiers.
@@ -167,9 +176,8 @@ type InsightsClient interface {
 	// must include a version field.
 	//
 	// Supported purl forms are
-	//
-	//	`pkg:type/namespace/name@version` for a namespaced package name, or
-	//	`pkg:type/name@version`           for a non-namespaced package name.
+	//   `pkg:type/namespace/name@version` for a namespaced package name, or
+	//   `pkg:type/name@version`           for a non-namespaced package name.
 	//
 	// Extra fields in the purl must be empty, otherwise the request will fail.
 	// In particular, there must be no subpath or qualifiers.
@@ -204,6 +212,16 @@ func (c *insightsClient) GetPackage(ctx context.Context, in *GetPackageRequest, 
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Package)
 	err := c.cc.Invoke(ctx, Insights_GetPackage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *insightsClient) GetPackageDownloadStats(ctx context.Context, in *GetPackageDownloadStatsRequest, opts ...grpc.CallOption) (*PackageDownloadStats, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PackageDownloadStats)
+	err := c.cc.Invoke(ctx, Insights_GetPackageDownloadStats_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -392,6 +410,10 @@ type InsightsServer interface {
 	// GetPackage returns information about a package, including a list of its
 	// available versions, with the default version marked if known.
 	GetPackage(context.Context, *GetPackageRequest) (*Package, error)
+	// GetPackageDownloadStats returns download statistics for a package, as
+	// reported by its upstream registry. Which statistics are available depends
+	// on the package management system.
+	GetPackageDownloadStats(context.Context, *GetPackageDownloadStatsRequest) (*PackageDownloadStats, error)
 	// GetVersion returns information about a specific package version, including
 	// its licenses and any security advisories known to affect it.
 	GetVersion(context.Context, *GetVersionRequest) (*Version, error)
@@ -410,6 +432,9 @@ type InsightsServer interface {
 	//
 	// Requirements are the dependency constraints specified by the version.
 	GetRequirements(context.Context, *GetRequirementsRequest) (*Requirements, error)
+	// Deprecated: This method should not be used and will stop working on
+	// May 20, 2027.
+	//
 	// GetDependencies returns a resolved dependency graph for the given package
 	// version. Dependencies are currently available for npm, Cargo, Maven
 	// and PyPI.
@@ -422,6 +447,9 @@ type InsightsServer interface {
 	// dependencies present. The precise meaning of this varies from system to
 	// system.
 	GetDependencies(context.Context, *GetDependenciesRequest) (*Dependencies, error)
+	// Deprecated: This method should not be used and will stop working on
+	// May 20, 2027.
+	//
 	// GetDependents returns information about the number of distinct packages
 	// known to depend on the given package version. Dependent counts are
 	// currently available for npm, Cargo, Maven and PyPI.
@@ -467,14 +495,12 @@ type InsightsServer interface {
 	// appropriate.
 	//
 	// For a package lookup, the purl should be in the form
-	//
-	//	`pkg:type/namespace/name`   for a namespaced package name, or
-	//	`pkg:type/name`             for a non-namespaced package name.
+	//   `pkg:type/namespace/name`   for a namespaced package name, or
+	//   `pkg:type/name`             for a non-namespaced package name.
 	//
 	// For a package version lookup, the purl should be in the form
-	//
-	//	`pkg:type/namespace/name@version`, or
-	//	`pkg:type/name@version`.
+	//   `pkg:type/namespace/name@version`, or
+	//   `pkg:type/name@version`.
 	//
 	// Extra fields in the purl must be empty, otherwise the request will fail.
 	// In particular, there must be no subpath or qualifiers.
@@ -494,9 +520,8 @@ type InsightsServer interface {
 	// must include a version field.
 	//
 	// Supported purl forms are
-	//
-	//	`pkg:type/namespace/name@version` for a namespaced package name, or
-	//	`pkg:type/name@version`           for a non-namespaced package name.
+	//   `pkg:type/namespace/name@version` for a namespaced package name, or
+	//   `pkg:type/name@version`           for a non-namespaced package name.
 	//
 	// Extra fields in the purl must be empty, otherwise the request will fail.
 	// In particular, there must be no subpath or qualifiers.
@@ -529,6 +554,9 @@ type UnimplementedInsightsServer struct{}
 
 func (UnimplementedInsightsServer) GetPackage(context.Context, *GetPackageRequest) (*Package, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetPackage not implemented")
+}
+func (UnimplementedInsightsServer) GetPackageDownloadStats(context.Context, *GetPackageDownloadStatsRequest) (*PackageDownloadStats, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPackageDownloadStats not implemented")
 }
 func (UnimplementedInsightsServer) GetVersion(context.Context, *GetVersionRequest) (*Version, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetVersion not implemented")
@@ -616,6 +644,24 @@ func _Insights_GetPackage_Handler(srv interface{}, ctx context.Context, dec func
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(InsightsServer).GetPackage(ctx, req.(*GetPackageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Insights_GetPackageDownloadStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPackageDownloadStatsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InsightsServer).GetPackageDownloadStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Insights_GetPackageDownloadStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InsightsServer).GetPackageDownloadStats(ctx, req.(*GetPackageDownloadStatsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -936,6 +982,10 @@ var Insights_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetPackage",
 			Handler:    _Insights_GetPackage_Handler,
+		},
+		{
+			MethodName: "GetPackageDownloadStats",
+			Handler:    _Insights_GetPackageDownloadStats_Handler,
 		},
 		{
 			MethodName: "GetVersion",

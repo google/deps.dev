@@ -34,6 +34,16 @@ service Insights {
     };
   }
 
+  // GetPackageDownloadStats returns download statistics for a package, as
+  // reported by its upstream registry. Which statistics are available depends
+  // on the package management system.
+  rpc GetPackageDownloadStats(GetPackageDownloadStatsRequest)
+      returns (PackageDownloadStats) {
+    option (google.api.http) = {
+      get: "/v3/systems/{package_key.system}/packages/{package_key.name}:downloadStats"
+    };
+  }
+
   // GetVersion returns information about a specific package version, including
   // its licenses and any security advisories known to affect it.
   rpc GetVersion(GetVersionRequest) returns (Version) {
@@ -53,6 +63,9 @@ service Insights {
     };
   }
 
+  // Deprecated: This method should not be used and will stop working on
+  // May 20, 2027.
+  //
   // GetDependencies returns a resolved dependency graph for the given package
   // version. Dependencies are currently available for npm, Cargo, Maven
   // and PyPI.
@@ -522,6 +535,17 @@ message Requirements {
       // "management" - declared in a local or inherited `<dependencyManagement>` section.
       // "import" - declared in another BOM POM in the `<dependencyManagement>` section.
       string origin = 10;
+      // The resolved scope of the dependency, which may be inherited from a
+      // parent POM or from dependency management. Empty means "compile", the
+      // default scope.
+      string resolved_scope = 11;
+      // The resolved type of the dependency. Empty means "jar", the default
+      // type.
+      string resolved_type = 12;
+      // The resolved classifier of the dependency.
+      string resolved_classifier = 13;
+      // Whether the dependency is optional or not, once resolved.
+      string resolved_optional = 14;
     }
     message Property {
       // The name of the property.
@@ -618,10 +642,16 @@ message Requirements {
   // ecosystem. This is different to how it is used elsewhere in the deps.dev
   // API.
   //
-  // This data is as it is declared in a version POM file. The data in parent
-  // POMs are not merged.
-  // Any string field may contain references to properties, and the properties
-  // are not interpolated.
+  // The dependencies, dependency management and repositories reflect the
+  // effective POM - they also include entries inherited from parent POMs,
+  // imported BOMs and active profiles. In each entry, the resolved fields hold
+  // the values after merging parent POMs, interpolating properties and applying
+  // dependency management. The other fields hold the entry as declared in the
+  // version's POM file, and may contain raw references to properties.
+  //
+  // The properties and profiles are as declared in the version's POM file: data
+  // in parent POMs is *not* merged, and references to properties are not
+  // interpolated.
   Maven maven = 3;
 
   message RubyGems {
@@ -1046,6 +1076,33 @@ message Advisory {
 
   // The severity of the advisory as a CVSS v3 vector string.
   string cvss3_vector = 6;
+}
+
+// GetPackageDownloadStatsRequest identifies a package for which to return
+// download statistics.
+message GetPackageDownloadStatsRequest {
+  PackageKey package_key = 1;
+}
+
+// PackageDownloadStats holds download statistics for a package, as reported by
+// its upstream registry.
+message PackageDownloadStats {
+  // The name of the package. Note that it may differ from the name in the
+  // request, due to canonicalization.
+  PackageKey package_key = 1;
+
+  // When the download statistics were observed by deps.dev.
+  google.protobuf.Timestamp observed = 2;
+
+  // The all-time number of downloads of the package. Set only for systems
+  // whose registries report all-time downloads (currently Cargo, NuGet, and
+  // RubyGems).
+  optional int64 total_downloads = 3;
+
+  // The number of downloads of the package over the last 30 days (or the last
+  // month, depending on the registry). Set only for systems whose registries
+  // report recent downloads (currently npm and PyPI).
+  optional int64 downloads30_days = 4;
 }
 
 // QueryRequest identifies package versions for which to return information.
