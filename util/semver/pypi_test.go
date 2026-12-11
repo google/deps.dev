@@ -287,3 +287,192 @@ func TestPyPIPostReleaseMatch(t *testing.T) {
 		"1.1.post1",
 	})
 }
+
+func TestPyPIUpperBoundPrereleaseMatch(t *testing.T) {
+	tests := []struct {
+		constraint string
+		version    string
+		want       bool
+	}{
+		{"<2.0", "1.6.6", true},
+		{"<2.0", "1.6.6.post1", true},
+		{"<2.0", "2.0", false},
+		{"<2.0", "2.0.0.dev4", false},
+		{"<2.0", "1.5.dev1", false},
+		{"<2.0", "1.5a1", false},
+		{"<2.0", "1.5b1", false},
+		{"<2.0", "1.5rc1", false},
+		{"<6.0", "5.6.1", true},
+		{"<6.0", "6.0.0rc0", false},
+		{"<=6.0", "5.4.1.dev0", false},
+		{"<=6.0", "6.0", true},
+		{"<=6.0", "6.0.post1", false},
+		{"<=0", "0.dev0", false},
+		{"<=0", "0", true},
+		{"<1!2.0", "1!1.0.dev1", false},
+		{"<1!2.0", "1!1.0", true},
+		{">=0.1,<2.0", "2.0.0.dev4", false},
+		{"<2.0,>=0.1", "1.5.dev1", false},
+		// Explicit prerelease bounds still enable prerelease matching.
+		{">=1.0.dev0,<2.0", "1.5.dev1", true},
+		{">=1.0.dev0,<2.0", "1.5rc1", true},
+		{"<2.0rc2", "1.5.dev1", true},
+		{"<2.0rc2", "2.0rc1", true},
+		{"<=2.0.dev2", "2.0.dev1", true},
+		// An explicit lower bound equal to the synthetic minimum is distinct
+		// from an omitted lower bound, regardless of constraint order.
+		{">=0.0.0.dev0,<2.0", "0.dev0", true},
+		{">=0.0.0.dev0,<2.0", "1.5.dev1", true},
+		{"<2.0,>=0.0.0.dev0", "0.dev0", true},
+		{"<2.0,>=0.0.0.dev0", "1.5.dev1", true},
+		{">=0dev0,<=2.0", "1.5rc1", true},
+		{"<=2.0,>=0dev0", "1.5rc1", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.constraint+"/"+tt.version, func(t *testing.T) {
+			c, err := PyPI.ParseConstraint(tt.constraint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err := PyPI.Parse(tt.version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Match(tt.version); got != tt.want {
+				t.Errorf("Match(%q) = %v, want %v", tt.version, got, tt.want)
+			}
+			if got := c.MatchVersion(v); got != tt.want {
+				t.Errorf("MatchVersion(%q) = %v, want %v", tt.version, got, tt.want)
+			}
+			if got := c.Set().MatchVersion(v); got != tt.want {
+				t.Errorf("Set.MatchVersion(%q) = %v, want %v", tt.version, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPyPIUpperBoundGenerousPrereleaseMatch(t *testing.T) {
+	for _, constraint := range []string{"<2.0", "<=2.0"} {
+		c, err := PyPI.ParseConstraint(constraint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range []string{"0.dev0", "1.5.dev1", "1.5rc1", "2.0.dev4"} {
+			t.Run(constraint+"/"+version, func(t *testing.T) {
+				v, err := PyPI.Parse(version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !c.MatchVersionPrerelease(v) {
+					t.Errorf("MatchVersionPrerelease(%q) = false, want true", version)
+				}
+			})
+		}
+	}
+}
+
+func TestPyPIUpperBoundUnion(t *testing.T) {
+	for _, constraints := range [][]string{
+		{"<2.0", ">=0dev0,<1.0"},
+		{"<1.0", ">=0dev0,<2.0"},
+		{"<=0", ">=0dev0,<=0"},
+		{"<2.0", "<3.0"},
+		{"<1.0", ">=0dev0,<2.0", "<3.0"},
+		// Merging bounds must not change prerelease admission.
+		{"<=1.0", ">1.0.dev0,<=2.0.dev1"},
+		{"<=1.0.dev1", ">=0.5.dev0,<=2.0"},
+	} {
+		for _, reverse := range []bool{false, true} {
+			var members []*Constraint
+			for i := range constraints {
+				if reverse {
+					i = len(constraints) - 1 - i
+				}
+				c, err := PyPI.ParseConstraint(constraints[i])
+				if err != nil {
+					t.Fatal(err)
+				}
+				members = append(members, c)
+			}
+			union := members[0].Set()
+			for _, member := range members[1:] {
+				if err := union.Union(member.Set()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, version := range []string{"0.dev0", "0", "0.5.dev1", "0.5", "1.5.dev1", "1.5", "2.0.dev1", "2.0", "2.5.dev1", "3.0"} {
+				v, err := PyPI.Parse(version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var want bool
+				for _, member := range members {
+					want = want || member.MatchVersion(v)
+				}
+				if got := union.MatchVersion(v); got != want {
+					t.Errorf("Union(%q, reverse=%v).MatchVersion(%q) = %v, want %v", constraints, reverse, version, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestPyPIUpperBoundStableUnion(t *testing.T) {
+	for _, constraints := range [][2]string{
+		{"<2.0", ">=0.5,<3.0"},
+		{">=0.5,<3.0", "<2.0"},
+	} {
+		left, err := PyPI.ParseConstraint(constraints[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		right, err := PyPI.ParseConstraint(constraints[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		union := left.Set()
+		if err := union.Union(right.Set()); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := union.String(), "{[0.0.0.dev0:3.0.0)}"; got != want {
+			t.Errorf("Union(%q).String() = %q, want %q", constraints, got, want)
+		}
+	}
+}
+
+func TestPyPIUpperBoundUnionIntersection(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		left, err := PyPI.ParseConstraint("<2.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		right, err := PyPI.ParseConstraint(">=0dev0,<1.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, err := PyPI.ParseConstraint(">=0.5")
+		if err != nil {
+			t.Fatal(err)
+		}
+		union, intersection := left.Set(), bound.Set()
+		if err := union.Union(right.Set()); err != nil {
+			t.Fatal(err)
+		}
+		if reverse {
+			union, intersection = intersection, union
+		}
+		if err := intersection.Intersect(union); err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range []string{"0.dev0", "0", "0.5.dev1", "0.5", "0.6.dev1", "1.5.dev1", "1.5", "2.0"} {
+			v, err := PyPI.Parse(version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := (left.MatchVersion(v) || right.MatchVersion(v)) && bound.MatchVersion(v)
+			if got := intersection.MatchVersion(v); got != want {
+				t.Errorf("Intersect(reverse=%v).MatchVersion(%q) = %v, want %v", reverse, version, got, want)
+			}
+		}
+	}
+}

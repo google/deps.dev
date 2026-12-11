@@ -28,6 +28,8 @@ import (
 type pep440Extension struct {
 	version *Version
 	ext     *pep440 // The details.
+	// isMin distinguishes an implicit lower bound from an explicit 0.dev0.
+	isMin bool
 }
 
 // pep440 holds the details, if there are any.
@@ -55,6 +57,7 @@ type pep440 struct {
 func newPEP440Extension(v *Version, str string) (*pep440Extension, error) {
 	// We may be re-building v.ext, if being called from opVersionToSpan.
 	// We modify v, so initialize the fields we touch.
+	isMin := v.isPyPIMin()
 	v.num = v.num[:0]
 	v.userNumCount = 0
 	if v.pre != nil {
@@ -62,6 +65,7 @@ func newPEP440Extension(v *Version, str string) (*pep440Extension, error) {
 	}
 	e := &pep440Extension{
 		version: v,
+		isMin:   isMin,
 	}
 	return e, e.init(str)
 }
@@ -84,6 +88,7 @@ func (p *versionParser) pep440Version() (*Version, error) {
 func (p *pep440Extension) copy(v *Version) extension {
 	n := new(pep440Extension)
 	n.version = v
+	n.isMin = p.isMin
 	if p.ext != nil {
 		n.ext = new(pep440)
 		*n.ext = *p.ext
@@ -144,6 +149,7 @@ func init() {
 	pypiMinVersion.num = pypiMinVersion.buf[:3]
 	pypiMinVersion.ext = &pep440Extension{
 		version: pypiMinVersion,
+		isMin:   true,
 		ext: &pep440{
 			epoch:      0,
 			devPresent: true,
@@ -494,6 +500,25 @@ func (v *Version) isPyPIDev() bool {
 	}
 	ext := v.ext.(*pep440Extension)
 	return ext.isDev()
+}
+
+// isPyPIMin reports whether the version is the synthetic PyPI lower bound.
+func (v *Version) isPyPIMin() bool {
+	return v.sys == PyPI && v.ext != nil && v.ext.(*pep440Extension).isMin
+}
+
+// allowsPyPIPrereleases reports whether the span explicitly opts in to PyPI
+// prerelease and development versions.
+func (s span) allowsPyPIPrereleases() bool {
+	// Empirically, an open lower bound disables prerelease/dev matching.
+	if s.minOpen {
+		return false
+	}
+	anyPre := s.min.IsPrerelease() || s.max.IsPrerelease()
+	// The synthetic minimum is 0.dev0 for ordering, but is not an explicit
+	// request to include development releases.
+	anyDev := (s.min.isPyPIDev() && !s.min.isPyPIMin()) || s.max.isPyPIDev()
+	return anyPre || anyDev
 }
 
 // compare uses PEP440's rules to decide the ordering of p and e.
