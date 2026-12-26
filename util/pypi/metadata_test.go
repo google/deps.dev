@@ -216,10 +216,16 @@ func TestParseDependency(t *testing.T) {
 		{"constraint-condition <1.0.0-alpha; extra == \"stuff\"", &Dependency{"constraint-condition", "", "<1.0.0-alpha", "extra == \"stuff\""}},
 		{"alltheabove[all,the,things] >=0.0; python_version >= 2.0", &Dependency{"alltheabove", "all,the,things", ">=0.0", "python_version >= 2.0"}},
 		{"parens (!=2.0)", &Dependency{"parens", "", "!=2.0", ""}},
+		// direct references, where the space around the @ is optional:
+		{"direct @ https://example.com/d-1.0.zip", &Dependency{"direct", "", "@ https://example.com/d-1.0.zip", ""}},
+		{"direct@ https://example.com/d-1.0.zip", &Dependency{"direct", "", "@ https://example.com/d-1.0.zip", ""}},
+		{"direct@https://example.com/d-1.0.zip", &Dependency{"direct", "", "@https://example.com/d-1.0.zip", ""}},
+		{"direct[extra]@https://example.com/d-1.0.zip#sha1=da39 ; python_version < \"3.6\"", &Dependency{"direct", "extra", "@https://example.com/d-1.0.zip#sha1=da39", "python_version < \"3.6\""}},
 
 		// unsalvageable errors:
 		{"", nil},
 		{";", nil},
+		{"@ https://example.com/d-1.0.zip", nil},
 		{"unterminated[something >2.1", nil},
 	} {
 		t.Run(c.r, func(t *testing.T) {

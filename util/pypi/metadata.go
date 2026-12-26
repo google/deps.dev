@@ -150,7 +150,7 @@ func ParseDependency(v string) (Dependency, error) {
 	s := strings.Trim(v, whitespace)
 	// For our purposes, the name is some characters ending with space or the
 	// start of something else.
-	nameEnd := strings.IndexAny(s, whitespace+"[(;<=!~>")
+	nameEnd := strings.IndexAny(s, whitespace+"[(;<=!~>@")
 	if nameEnd == 0 {
 		return d, parseErrorf("invalid python requirement: empty name")
 	}
